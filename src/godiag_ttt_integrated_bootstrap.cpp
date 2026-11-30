@@ -140,6 +140,11 @@ static __forceinline void* ReadPeb() {
     return p;
 }
 
+static HMODULE32 GetMainModule() {
+    U8* peb = (U8*)ReadPeb();
+    return peb ? *(HMODULE32*)(peb + 0x08) : nullptr;
+}
+
 static bool AsciiEqInsensitiveW(const WCHAR16* w, U16 wBytes, const char* a) {
     if (!w || !a || (wBytes & 1)) return false;
     U32 chars = wBytes / 2;
@@ -467,7 +472,7 @@ static volatile S32 g_BootstrapState = 0; // 0=pending, 1=worker, 2=armed, -1=un
 
 static U32 WINAPI TTT_GD_PostUnpackWorker(void*) {
     for (U32 attempt = 0; attempt < 600000u; ++attempt) {
-        U8* base = (U8*)FindLoadedModule("ttt.exe");
+        U8* base = (U8*)GetMainModule();
         if (base && TTT_GD_ArmPostUnpackHook()) {
             __atomic_store_n(&g_BootstrapState, 2, __ATOMIC_RELEASE);
             return 0;
@@ -527,26 +532,6 @@ static const U32 g_InstallerCallsiteRvas[TTT_CALLSITE_COUNT] = {
     0x0003975Du, 0x0003980Du, 0x0003989Du, 0x0003992Du, 0x00039A3Du
 };
 
-// Native callbacks in the NEW process base, expressed as RVAs. The last two
-// slots follow the audited VIJ2534 layout: +0x238 PassThruIoctl,
-// +0x23C PassThruGetLastError.
-static const U32 g_NativeCallbackRvas[14] = {
-    0x001233E0u, // +208 PassThruOpen
-    0x00122AF0u, // +20C PassThruClose
-    0x00122B40u, // +210 PassThruConnect
-    0x00122BB0u, // +214 PassThruDisconnect
-    0x00123430u, // +218 PassThruReadMsgs
-    0x00123A50u, // +21C PassThruWriteMsgs
-    0x001238B0u, // +220 PassThruStartPeriodicMsg
-    0x001239E0u, // +224 PassThruStopPeriodicMsg
-    0x00123730u, // +228 PassThruStartMsgFilter
-    0x00123970u, // +22C PassThruStopMsgFilter
-    0x001236B0u, // +230 PassThruSetProgrammingVoltage
-    0x00123550u, // +234 PassThruReadVersion
-    0x00122C00u, // +238 PassThruIoctl
-    0x00122CE0u  // +23C PassThruGetLastError
-};
-
 static bool BytesEqual(const U8* a, const U8* b, U32 n) {
     if (!a || !b) return false;
     for (U32 i = 0; i < n; ++i) if (a[i] != b[i]) return false;
@@ -599,32 +584,30 @@ static bool ValidateTttModule(U8* base) {
 extern "C" NOINLINE U32 THISCALL TTT_GD_HookedInstallCallbacks(void* self) {
     __atomic_add_fetch(&g_CallbackInstallCount, 1u, __ATOMIC_RELAXED);
     if (!self) return 0;
-    U8* tttBase = (U8*)FindLoadedModule("ttt.exe");
-    if (!tttBase) return 0;
     if (*(U32*)((U8*)self + 0x204) == 0) return 0;
 
     U32* table = (U32*)((U8*)self + 0x208);
-    for (U32 i = 0; i < 14; ++i) table[i] = (U32)(tttBase + g_NativeCallbackRvas[i]);
-
-    // If GoDiag is absent/unregistered or any export fails, all native
-    // OpenPort callbacks remain in place exactly as the original initializer
-    // would have set them. The separate FT232R/D2XX object is not touched.
-    if (EnsureGoDiag()) {
-        table[0]  = (U32)&TTT_GD_PassThruOpen;
-        table[1]  = (U32)&TTT_GD_PassThruClose;
-        table[2]  = (U32)&TTT_GD_PassThruConnect;
-        table[3]  = (U32)&TTT_GD_PassThruDisconnect;
-        table[4]  = (U32)&TTT_GD_PassThruReadMsgs;
-        table[5]  = (U32)&TTT_GD_PassThruWriteMsgs;
-        table[6]  = (U32)&TTT_GD_PassThruStartPeriodicMsg;
-        table[7]  = (U32)&TTT_GD_PassThruStopPeriodicMsg;
-        table[8]  = (U32)&TTT_GD_PassThruStartMsgFilter;
-        table[9]  = (U32)&TTT_GD_PassThruStopMsgFilter;
-        table[10] = (U32)&TTT_GD_PassThruSetProgrammingVoltage;
-        table[11] = (U32)&TTT_GD_PassThruReadVersion;
-        table[12] = (U32)&TTT_GD_PassThruIoctl;         // +238
-        table[13] = (U32)&TTT_GD_PassThruGetLastError; // +23C
+    // This is a complete OpenPort-to-GoDiag replacement. Never leave native
+    // OpenPort callbacks installed when GoDiag is unavailable.
+    if (!EnsureGoDiag()) {
+        for (U32 i = 0; i < 14; ++i) table[i] = 0;
+        return 0;
     }
+
+    table[0]  = (U32)&TTT_GD_PassThruOpen;
+    table[1]  = (U32)&TTT_GD_PassThruClose;
+    table[2]  = (U32)&TTT_GD_PassThruConnect;
+    table[3]  = (U32)&TTT_GD_PassThruDisconnect;
+    table[4]  = (U32)&TTT_GD_PassThruReadMsgs;
+    table[5]  = (U32)&TTT_GD_PassThruWriteMsgs;
+    table[6]  = (U32)&TTT_GD_PassThruStartPeriodicMsg;
+    table[7]  = (U32)&TTT_GD_PassThruStopPeriodicMsg;
+    table[8]  = (U32)&TTT_GD_PassThruStartMsgFilter;
+    table[9]  = (U32)&TTT_GD_PassThruStopMsgFilter;
+    table[10] = (U32)&TTT_GD_PassThruSetProgrammingVoltage;
+    table[11] = (U32)&TTT_GD_PassThruReadVersion;
+    table[12] = (U32)&TTT_GD_PassThruIoctl;
+    table[13] = (U32)&TTT_GD_PassThruGetLastError;
     return 1;
 }
 
@@ -635,7 +618,7 @@ extern "C" NOINLINE U32 THISCALL TTT_GD_HookedInstallCallbacks(void* self) {
 // been found in the supplied startup trace, so this is an arming primitive,
 // not a completed standalone insertion.
 extern "C" NOINLINE U32 __cdecl TTT_GD_ArmPostUnpackHook() {
-    U8* base = (U8*)FindLoadedModule("ttt.exe");
+    U8* base = (U8*)GetMainModule();
     if (!ValidateTttModule(base)) return 0;
 
     U32 handler = (U32)&TTT_GD_HookedInstallCallbacks;
@@ -681,3 +664,4 @@ extern "C" NOINLINE U32 __cdecl TTT_GD_ArmPostUnpackHook() {
     if (target[0] != 0xE9 || target[5] != 0x90 || target[6] != 0x90) return 0;
     return ((U32)(target + 5) + *(U32*)(target + 1) == handler) ? 1u : 0u;
 }
+
