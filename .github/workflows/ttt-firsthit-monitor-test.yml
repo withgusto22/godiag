@@ -1,0 +1,270 @@
+name: TTT first-hit monitor Windows runtime test (temporary)
+
+on:
+  push:
+    branches:
+      - tmp-firsthit-monitor-windows-test
+    paths:
+      - test-assets/monitor_test_sources.tar.gz.b64
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-x86-monitor-test:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW32
+          update: true
+          install: mingw-w64-i686-gcc mingw-w64-i686-binutils
+
+      - name: Restore monitor sources from the temporary test asset
+        shell: pwsh
+        run: |
+          $encoded = (Get-Content "test-assets/monitor_test_sources.tar.gz.b64" -Raw).Trim()
+          $bytes = [Convert]::FromBase64String($encoded)
+          [IO.File]::WriteAllBytes("$PWD/monitor_test_sources.tar.gz", $bytes)
+          New-Item -ItemType Directory -Force -Path "monitor-src" | Out-Null
+          tar -xzf monitor_test_sources.tar.gz -C monitor-src
+          Get-ChildItem monitor-src
+
+      - name: Run offline source validation
+        shell: msys2 {0}
+        run: |
+          cd monitor-src
+          python validate_monitor.py
+          g++ --version
+          g++ -dumpmachine
+
+      - name: Build the actual x86 monitor and protection self-test
+        shell: msys2 {0}
+        run: |
+          cd monitor-src
+          bash build_mingw32.sh
+          objdump -f TTT_FirstHitMonitor.exe
+          objdump -f DR_ProtectionSelfTest.exe
+          mkdir -p ../test-results
+          cp TTT_FirstHitMonitor.exe DR_ProtectionSelfTest.exe ../test-results/
+
+      - name: Run the Windows hardware-breakpoint protection-transition self-test
+        shell: pwsh
+        run: |
+          $exe = Resolve-Path "test-results/DR_ProtectionSelfTest.exe"
+          $p = Start-Process -FilePath $exe -NoNewWindow -Wait -PassThru -RedirectStandardOutput "test-results/protection-selftest.log" -RedirectStandardError "test-results/protection-selftest.err"
+          Get-Content "test-results/protection-selftest.log"
+          if ($p.ExitCode -ne 0) { throw "Protection self-test failed with exit code $($p.ExitCode)" }
+          if (-not (Select-String -Path "test-results/protection-selftest.log" -Pattern "SELF-TEST RESULT: PASS" -Quiet)) { throw "PASS marker missing" }
+
+      - name: Create a synthetic PE target to exercise the exact monitor debugger loop
+        shell: msys2 {0}
+        run: |
+          cd monitor-src
+          cat > synthetic_target.cpp <<'CPP'
+          #include <windows.h>
+          #include <cstdint>
+
+          extern "C" __declspec(dllexport) __attribute__((naked,noinline))
+          void __cdecl TestInstaller() {
+              __asm__(
+                  ".intel_syntax noprefix\n"
+                  "cmp DWORD PTR [ecx+0x204], 0\n"
+                  "jne 1f\n"
+                  "xor al, al\n"
+                  "ret\n"
+                  "1:\n"
+                  "mov al, 1\n"
+                  "ret\n"
+                  ".att_syntax prefix\n"
+              );
+          }
+
+          extern "C" __attribute__((naked,noinline))
+          void __cdecl TestTrigger() {
+              __asm__(
+                  ".intel_syntax noprefix\n"
+                  "push ebp\n"
+                  "mov ebp, esp\n"
+                  "sub esp, 0x208\n"
+                  "lea ecx, [esp]\n"
+                  "mov DWORD PTR [ecx+0x204], 1\n"
+                  "call _TestInstaller\n"
+                  "mov esp, ebp\n"
+                  "pop ebp\n"
+                  "ret\n"
+                  ".att_syntax prefix\n"
+              );
+          }
+
+          DWORD WINAPI WorkerProc(void*) {
+              SYSTEM_INFO si{};
+              GetSystemInfo(&si);
+              const uintptr_t page = reinterpret_cast<uintptr_t>(&TestInstaller)
+                  & ~(static_cast<uintptr_t>(si.dwPageSize) - 1u);
+              DWORD original = 0, ignored = 0;
+              if (!VirtualProtect(reinterpret_cast<void*>(page), si.dwPageSize,
+                                  PAGE_EXECUTE_READWRITE, &original)) return 11;
+              if (!VirtualProtect(reinterpret_cast<void*>(page), si.dwPageSize,
+                                  PAGE_EXECUTE_READ, &ignored)) {
+                  VirtualProtect(reinterpret_cast<void*>(page), si.dwPageSize, original, &ignored);
+                  return 12;
+              }
+              TestTrigger();
+              HANDLE marker = CreateFileW(L"synthetic_protection_transitions.txt",
+                  GENERIC_WRITE, FILE_SHARE_READ, nullptr, CREATE_ALWAYS,
+                  FILE_ATTRIBUTE_NORMAL, nullptr);
+              if (marker == INVALID_HANDLE_VALUE) return 13;
+              const char message[] = "worker completed RX -> RWX -> RX before installer call\r\n";
+              DWORD written = 0;
+              const BOOL ok = WriteFile(marker, message, sizeof(message)-1, &written, nullptr);
+              CloseHandle(marker);
+              return ok && written == sizeof(message)-1 ? 0 : 14;
+          }
+
+          int main() {
+              HANDLE thread = CreateThread(nullptr, 0, WorkerProc, nullptr, 0, nullptr);
+              if (!thread) return 2;
+              const DWORD wait = WaitForSingleObject(thread, 15000);
+              DWORD exitCode = 0xFFFFFFFFu;
+              GetExitCodeThread(thread, &exitCode);
+              CloseHandle(thread);
+              return wait == WAIT_OBJECT_0 && exitCode == 0 ? 0 : 3;
+          }
+          CPP
+          g++ -std=c++17 -O2 -Wall -Wextra -mconsole -static-libgcc -static-libstdc++ \
+            -Wl,--disable-dynamicbase -Wl,--image-base,0x400000 \
+            synthetic_target.cpp -o synthetic_target.exe
+          file synthetic_target.exe
+          python - <<'PY'
+          from pathlib import Path
+          import re, struct, json
+
+          source = Path("TTT_FirstHitMonitor.cpp").read_text(encoding="utf-8")
+          data = Path("synthetic_target.exe").read_bytes()
+          u16 = lambda off: struct.unpack_from("<H", data, off)[0]
+          u32 = lambda off: struct.unpack_from("<I", data, off)[0]
+          peoff = u32(0x3c)
+          if data[peoff:peoff+4] != b"PE\0\0": raise SystemExit("synthetic target has no PE signature")
+          machine = u16(peoff+4)
+          sections = u16(peoff+6)
+          timestamp = u32(peoff+8)
+          opt_size = u16(peoff+20)
+          opt = peoff+24
+          if machine != 0x14c or u16(opt) != 0x10b: raise SystemExit("synthetic target is not PE32/i386")
+          size_image = u32(opt+56)
+          checksum = u32(opt+64)
+          sect_off = opt+opt_size
+          sec=[]
+          for i in range(sections):
+              o=sect_off+i*40
+              name=data[o:o+8].split(b"\0",1)[0].decode("ascii","replace")
+              vs,va,rawsz,rawptr=struct.unpack_from("<IIII",data,o+8)
+              chars=u32(o+36)
+              sec.append((name,vs,va,rawsz,rawptr,chars))
+          def rva_to_raw(rva):
+              for name,vs,va,rawsz,rawptr,chars in sec:
+                  if va <= rva < va+max(vs,rawsz):
+                      off=rawptr+(rva-va)
+                      if off < len(data): return off
+              raise ValueError(f"RVA {rva:#x} is not file-backed")
+          export_rva,export_size=struct.unpack_from("<II",data,opt+96)
+          if not export_rva: raise SystemExit("synthetic target has no export directory")
+          ex=rva_to_raw(export_rva)
+          num_names=u32(ex+24)
+          names_rva=u32(ex+32)
+          names_off=rva_to_raw(names_rva)
+          installer_rva=None
+          for i in range(num_names):
+              nrva=u32(names_off+4*i)
+              noff=rva_to_raw(nrva)
+              name=data[noff:data.index(0,noff)].decode("ascii","replace")
+              if name in ("TestInstaller","_TestInstaller"):
+                  ord_index=struct.unpack_from("<H",data,rva_to_raw(u32(ex+36))+2*i)[0]
+                  funcs_off=rva_to_raw(u32(ex+28))
+                  installer_rva=u32(funcs_off+4*ord_index)
+                  break
+          if installer_rva is None: raise SystemExit("could not resolve TestInstaller export")
+          expected=bytes.fromhex("83 b9 04 02 00 00 00 75 03 32 c0 c3")
+          if data[rva_to_raw(installer_rva):rva_to_raw(installer_rva)+12] != expected:
+              raise SystemExit("synthetic installer does not have the exact 12-byte monitor signature")
+          callers=[]
+          for name,vs,va,rawsz,rawptr,chars in sec:
+              if not (chars & 0x20000000): continue
+              blob=data[rawptr:rawptr+rawsz]
+              for pos in range(max(0,len(blob)-5)):
+                  if blob[pos] != 0xE8: continue
+                  disp=struct.unpack_from("<i",blob,pos+1)[0]
+                  call_rva=va+pos
+                  if call_rva+5+disp == installer_rva:
+                      callers.append(call_rva)
+          callers=sorted(set(callers))
+          if not callers: raise SystemExit("no direct CALL rel32 to TestInstaller found in executable sections")
+          def replace_once(pattern,repl,s):
+              out,n=re.subn(pattern,repl,s,count=1,flags=re.S)
+              if n!=1: raise SystemExit(f"failed to replace monitor constant/manifest: {pattern}")
+              return out
+          source=replace_once(r"constexpr DWORD kTttTimestamp\s*=\s*0x[0-9A-Fa-f]+u;", f"constexpr DWORD kTttTimestamp = 0x{timestamp:08X}u;", source)
+          source=replace_once(r"constexpr DWORD kTttChecksum\s*=\s*0x[0-9A-Fa-f]+u;", f"constexpr DWORD kTttChecksum = 0x{checksum:08X}u;", source)
+          source=replace_once(r"constexpr DWORD kTttSizeOfImage\s*=\s*0x[0-9A-Fa-f]+u;", f"constexpr DWORD kTttSizeOfImage = 0x{size_image:08X}u;", source)
+          source=replace_once(r"constexpr WORD\s+kTttSections\s*=\s*\d+;", f"constexpr WORD  kTttSections = {sections};", source)
+          source=replace_once(r"constexpr DWORD kInstallerRva\s*=\s*0x[0-9A-Fa-f]+u;", f"constexpr DWORD kInstallerRva = 0x{installer_rva:08X}u;", source)
+          rv="\n".join(f"    0x{x:08X}u," for x in callers)
+          labs="\n".join('    "SyntheticWorkerTrigger",' for _ in callers)
+          source=replace_once(r"constexpr DWORD kCallerRvas\[\]\s*=\s*\{.*?\};", f"constexpr DWORD kCallerRvas[] = {{\n{rv}\n}};", source)
+          source=replace_once(r"const char\* const kCallerLabels\[\]\s*=\s*\{.*?\};", f"const char* const kCallerLabels[] = {{\n{labs}\n}};", source)
+          Path("TTT_FirstHitMonitor_synthetic.cpp").write_text(source,encoding="utf-8")
+          Path("../test-results/synthetic_target_manifest.json").write_text(json.dumps({
+              "machine":hex(machine),"sections":sections,"timestamp":hex(timestamp),
+              "size_of_image":hex(size_image),"checksum":hex(checksum),
+              "installer_rva":hex(installer_rva),"caller_rvas":[hex(x) for x in callers],
+              "target_prologue":expected.hex(" ")
+          },indent=2)+"\n")
+          print("Synthetic PE identity:",hex(machine),"sections",sections,"timestamp",hex(timestamp),
+                "SizeOfImage",hex(size_image),"checksum",hex(checksum))
+          print("Installer RVA:",hex(installer_rva),"direct caller RVAs:",[hex(x) for x in callers])
+          PY
+          g++ -std=c++17 -O2 -Wall -Wextra -municode -mconsole -static-libgcc -static-libstdc++ \
+            TTT_FirstHitMonitor_synthetic.cpp -o TTT_FirstHitMonitor_synthetic.exe
+          cp synthetic_target.exe TTT_FirstHitMonitor_synthetic.exe ../test-results/
+          cp ../test-results/synthetic_target_manifest.json .
+          cp synthetic_protection_transitions.txt ../test-results/ 2>/dev/null || true
+
+      - name: Run the actual debugger monitor against the synthetic x86 target
+        shell: pwsh
+        run: |
+          Push-Location "monitor-src"
+          try {
+            cmd.exe /d /c "echo.|TTT_FirstHitMonitor_synthetic.exe synthetic_target.exe" 2>&1 | Tee-Object -FilePath "../test-results/monitor-run-console.log"
+            $rc = $LASTEXITCODE
+            if ($rc -ne 0) { throw "Monitor exited with code $rc" }
+            if (-not (Test-Path "TTT_FirstHitMonitor.log")) { throw "Monitor log missing" }
+            Copy-Item "TTT_FirstHitMonitor.log" "../test-results/TTT_FirstHitMonitor.log"
+            if (-not (Select-String -Path "../test-results/TTT_FirstHitMonitor.log" -Pattern "direct-call-verified=YES" -Quiet)) { throw "Caller verification missing" }
+            if (-not (Select-String -Path "../test-results/TTT_FirstHitMonitor.log" -Pattern "prologue matches audited 12-byte sequence: YES" -Quiet)) { throw "Installer signature verification missing" }
+            if (-not (Select-String -Path "../test-results/TTT_FirstHitMonitor.log" -Pattern "All monitor breakpoints removed; original per-thread DR state restored" -Quiet)) { throw "Breakpoint restoration missing" }
+            if (-not (Select-String -Path "../test-results/TTT_FirstHitMonitor.log" -Pattern "firstHit=yes" -Quiet)) { throw "First-hit event missing" }
+            if (-not (Test-Path "../monitor-src/synthetic_protection_transitions.txt")) { throw "Synthetic worker did not finish the protection transition and installer call" }
+            Get-Content "../test-results/TTT_FirstHitMonitor.log"
+          } finally { Pop-Location }
+
+      - name: Upload Windows build and runtime evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ttt-firsthit-monitor-windows-runtime-test
+          path: |
+            test-results/**
+            monitor-src/TTT_FirstHitMonitor.exe
+            monitor-src/DR_ProtectionSelfTest.exe
+            monitor-src/TTT_FirstHitMonitor_synthetic.exe
+          if-no-files-found: warn
+          retention-days: 7
