@@ -45,7 +45,7 @@ jobs:
         shell: msys2 {0}
         run: |
           cd monitor-src
-          python validate_monitor.py
+          /c/hostedtoolcache/windows/Python/3.12.10/x64/python.exe validate_monitor.py
           g++ --version
           g++ -dumpmachine
 
