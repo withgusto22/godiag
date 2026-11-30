@@ -80,15 +80,8 @@ jobs:
           extern "C" __declspec(dllexport) __attribute__((naked,noinline))
           void __cdecl TestInstaller() {
               __asm__(
-                  ".intel_syntax noprefix\n"
-                  "cmp DWORD PTR [ecx+0x204], 0\n"
-                  "jne 1f\n"
-                  "xor al, al\n"
-                  "ret\n"
-                  "1:\n"
-                  "mov al, 1\n"
-                  "ret\n"
-                  ".att_syntax prefix\n"
+                  ".byte 0x83,0xB9,0x04,0x02,0x00,0x00,0x00,0x75,0x03,"
+                  "0x32,0xC0,0xC3,0xB0,0x01,0xC3\n"
               );
           }
 
@@ -146,7 +139,7 @@ jobs:
           CPP
           g++ -std=c++17 -O2 -Wall -Wextra -mconsole -static-libgcc -static-libstdc++ \
             -Wl,--disable-dynamicbase -Wl,--image-base,0x400000 \
-            synthetic_target.cpp -o synthetic_target.exe
+            -fcf-protection=none synthetic_target.cpp -o synthetic_target.exe
           file synthetic_target.exe
           /c/hostedtoolcache/windows/Python/3.12.10/x64/python.exe - <<'PY'
           from pathlib import Path
