@@ -1,0 +1,1 @@
+Trigger synthetic PE with exact-byte installer function.
