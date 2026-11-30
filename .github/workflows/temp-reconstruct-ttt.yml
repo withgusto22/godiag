@@ -31,7 +31,7 @@ jobs:
 
           python3 - <<'PY'
           from pathlib import Path
-          import hashlib, json
+          import hashlib, json, subprocess
 
           expected = {
               "ttt.zip.001": "78a487274eaab80b9bb06c3849ff64060308308c",
@@ -46,7 +46,7 @@ jobs:
               if not p.is_file() or p.stat().st_size == 0:
                   raise SystemExit(f"Missing or empty upload part: {name}")
               data = p.read_bytes()
-              git_sha = hashlib.sha1(b"blob " + str(len(data)).encode() + b"\\0" + data).hexdigest()
+              git_sha = subprocess.check_output(["git", "hash-object", str(p)], text=True).strip()
               sha256 = hashlib.sha256(data).hexdigest()
               if git_sha != expected_sha:
                   raise SystemExit(f"Git blob SHA mismatch for {name}: {git_sha} != {expected_sha}")
