@@ -110,6 +110,7 @@ struct BridgeState {
 };
 
 static BridgeState g_state = {};
+static volatile U32 g_CallbackInstallCount = 0;
 static PFN_LoadLibraryW g_LoadLibraryW = nullptr;
 static PFN_FreeLibrary g_FreeLibrary = nullptr;
 static PFN_GetProcAddress g_GetProcAddress = nullptr;
@@ -596,6 +597,7 @@ static bool ValidateTttModule(U8* base) {
 // wrapper that calls it. Calling the original here would recurse after detour.
 // ABI: ECX=this, plain RET, AL=0/1, matching the original cdecl/thiscall body.
 extern "C" NOINLINE U32 THISCALL TTT_GD_HookedInstallCallbacks(void* self) {
+    __atomic_add_fetch(&g_CallbackInstallCount, 1u, __ATOMIC_RELAXED);
     if (!self) return 0;
     U8* tttBase = (U8*)FindLoadedModule("ttt.exe");
     if (!tttBase) return 0;
