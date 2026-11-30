@@ -7,6 +7,7 @@ on:
     branches: [tmp-ttt-godiag-rebuild]
     paths:
       - "src/godiag_ttt_integrated_bootstrap.cpp"
+      - "tools/validate_bridge_pe.py"
       - ".github/workflows/validate-godiag-bridge.yml"
 
 permissions:
