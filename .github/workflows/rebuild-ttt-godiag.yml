@@ -73,9 +73,9 @@ jobs:
             $clang = "C:\Program Files\LLVM\bin\clang++.exe"
             $lld = "C:\Program Files\LLVM\bin\lld-link.exe"
           }
-          if (-not $clang -or -not (Test-Path $clang)) { throw "clang-cl not found in Windows runner image" }
-          if (-not $lld -or -not (Test-Path $lld)) { throw "lld-link not found beside clang-cl" }
-          "CLANGCL=$clang" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          if (-not $clang -or -not (Test-Path $clang)) { throw "clang++ not found in Windows runner image" }
+          if (-not $lld -or -not (Test-Path $lld)) { throw "lld-link not found beside clang++" }
+          "CLANGXX=$clang" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "LLDLINK=$lld" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           & $clang --version
           & $lld --version
@@ -84,7 +84,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          & $env:CLANGXXCL --target=i686-pc-windows-msvc -std=c++17 -fms-extensions -fms-compatibility -fno-exceptions -fno-rtti -fno-stack-protector -fno-builtin -Oz -c src/godiag_ttt_integrated_bootstrap.cpp -o out/godiag_ttt_integrated_bootstrap.obj
+          & $env:CLANGXX --target=i686-pc-windows-msvc -std=c++17 -fms-extensions -fms-compatibility -fno-exceptions -fno-rtti -fno-stack-protector -fno-builtin -Oz -c src/godiag_ttt_integrated_bootstrap.cpp -o out/godiag_ttt_integrated_bootstrap.obj
           if ($LASTEXITCODE -ne 0) { throw "Clang x86 compile failed" }
           & $env:LLDLINK /dll /noentry /nodefaultlib /machine:x86 /base:0x00400000 /dynamicbase /nxcompat /merge:.rdata=.text /merge:.data=.text /merge:.bss=.text /section:.text,ERW /out:out/bridge_payload.dll /map:out/bridge_payload.map out/godiag_ttt_integrated_bootstrap.obj
           if ($LASTEXITCODE -ne 0) { throw "LLD x86 payload link failed" }
