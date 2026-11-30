@@ -82,6 +82,8 @@ def main():
     if not ts or ts["va"]!=0x1000: raise SystemExit("payload .text missing or at unexpected RVA")
     if U32(pb,pp["opt"]+96+8)!=0: raise SystemExit("payload has imports; it must be freestanding")
     tls_off=map_symbol(a.map,"_TTT_GD_TlsBootstrap@12",0x400000)
+    state_rva=map_symbol(a.map,"_g_BootstrapState",0x400000)
+    install_count_rva=map_symbol(a.map,"_g_CallbackInstallCount",0x400000)
     if not (0<=tls_off<ts["vs"]): raise SystemExit("TLS callback symbol not within payload .text")
     rr,rs=struct.unpack_from("<II",pb,pp["opt"]+96+5*8)
     pr=reloc_blocks(pb,rr,rs,pp["raw"])
@@ -150,6 +152,8 @@ def main():
       "tls":{"original_callback_va":hex(original_cb),"added_callback_va":hex(callback_va),"added_callback_rva":hex(new_va+tls_off)},
       "relocations":{"new_directory_size":hex(new_reloc_size),"payload_highlow_count":patched,
                      "payload_pages":[hex(x) for x in sorted(new_relocs)],"tls_callback":"HIGHLOW at RVA 0x11d65c4"},
+      "bootstrap_state_rva":hex(new_va+state_rva-0x1000),
+      "callback_install_count_rva":hex(new_va+install_count_rva-0x1000),
       "payload_imports":0,
       "status":"STATIC_BUILD_CREATED_NOT_YET_WINDOWS_RUNTIME_VALIDATED"
     }
