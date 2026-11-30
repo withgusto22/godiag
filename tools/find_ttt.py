@@ -21,22 +21,30 @@ def main():
         if not root.exists():
             inventory.append({"path": str(root), "error": "directory missing"})
             continue
+        print("Scanning root:", root, "exists:", root.exists())
         for p in root.rglob("*"):
             if not p.is_file():
                 continue
             try:
                 size = p.stat().st_size
                 if size > 30_000_000:
-                    if p.suffix.lower() == ".exe":
-                        inventory.append({"path": str(p), "size": size, "sha256": "skipped-too-large"})
+                    inventory.append({"path": str(p), "size": size, "sha256": "skipped-too-large", "pe_candidate": False})
                     continue
                 h = hashlib.sha256()
-                with p.open("rb") as f:
-                    for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                with p.open("rb") as stream:
+                    for chunk in iter(lambda: stream.read(1024 * 1024), b""):
                         h.update(chunk)
                 digest = h.hexdigest()
-                row = {"path": str(p), "size": size, "sha256": digest}
-                try:\n                    with p.open("rb") as stream:\n                        magic = stream.read(2)\n                except OSError:\n                    magic = b""\n                row["pe_candidate"] = magic == b"MZ"\n                inventory.append(row)\n                if digest == target:
+                with p.open("rb") as stream:
+                    magic = stream.read(2)
+                row = {
+                    "path": str(p),
+                    "size": size,
+                    "sha256": digest,
+                    "pe_candidate": magic == b"MZ",
+                }
+                inventory.append(row)
+                if digest == target:
                     matches.append(p)
             except OSError as exc:
                 inventory.append({"path": str(p), "error": str(exc)})
@@ -44,7 +52,7 @@ def main():
     report = Path(args.report)
     report.parent.mkdir(parents=True, exist_ok=True)
     report.write_text(json.dumps(inventory, indent=2) + "\n", encoding="utf-8")
-    print("All extracted-file inventory (MZ indicates PE candidate):")
+    print("All extracted files:")
     for row in inventory:
         print(json.dumps(row, sort_keys=True))
     if len(matches) != 1:
