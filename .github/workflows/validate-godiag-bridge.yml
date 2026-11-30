@@ -58,6 +58,27 @@ jobs:
           & $env:LLD /dll /noentry /nodefaultlib /machine:x86 /base:0x00400000 /dynamicbase /nxcompat /merge:.rdata=.text /merge:.data=.text /merge:.bss=.text /section:.text,ERW /out:bridge-out/bridge_payload.dll /map:bridge-out/bridge_payload.map bridge-out/godiag_ttt_integrated_bootstrap.obj
           if ($LASTEXITCODE -ne 0) { throw "x86 bridge link failed" }
 
+      - name: Emit bridge payload for local PE rebuild
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $mapText = Get-Content "bridge-out/bridge_payload.map" -Raw
+          $symbols = @(
+            @{ Label = "TLS"; Name = "_TTT_GD_TlsBootstrap@12" },
+            @{ Label = "STATE"; Name = "_g_BootstrapState" },
+            @{ Label = "COUNT"; Name = "_g_CallbackInstallCount" }
+          )
+          foreach ($item in $symbols) {
+            $pattern = "\b([0-9A-Fa-f]{8,16})\s+$([regex]::Escape($item.Name))\b"
+            $match = [regex]::Match($mapText, $pattern)
+            if (-not $match.Success) { throw "Missing map symbol: $($item.Name)" }
+            Write-Output ("BRIDGE_MAP_{0}={1}" -f $item.Label, $match.Groups[1].Value)
+          }
+          $payload = [Convert]::ToBase64String([IO.File]::ReadAllBytes("bridge-out/bridge_payload.dll"))
+          Write-Output "BRIDGE_DLL_B64_BEGIN"
+          Write-Output $payload
+          Write-Output "BRIDGE_DLL_B64_END"
+
       - name: Verify the linked payload format and import-free design
         shell: pwsh
         run: |
