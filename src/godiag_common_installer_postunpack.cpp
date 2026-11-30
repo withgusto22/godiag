@@ -479,8 +479,8 @@ static const U32 g_InstallerCallsiteRvas[TTT_CALLSITE_COUNT] = {
 };
 
 // Native callbacks in the NEW process base, expressed as RVAs. The last two
-// slots are deliberately in the corrected order: +0x238 GetLastError,
-// +0x23C Ioctl. This is verified by caller argument count and log strings.
+// slots follow the audited VIJ2534 layout: +0x238 PassThruIoctl,
+// +0x23C PassThruGetLastError.
 static const U32 g_NativeCallbackRvas[14] = {
     0x001233E0u, // +208 PassThruOpen
     0x00122AF0u, // +20C PassThruClose
@@ -494,8 +494,8 @@ static const U32 g_NativeCallbackRvas[14] = {
     0x00123970u, // +22C PassThruStopMsgFilter
     0x001236B0u, // +230 PassThruSetProgrammingVoltage
     0x00123550u, // +234 PassThruReadVersion
-    0x00122C00u, // +238 PassThruGetLastError
-    0x00122CE0u  // +23C PassThruIoctl
+    0x00122C00u, // +238 PassThruIoctl
+    0x00122CE0u  // +23C PassThruGetLastError
 };
 
 static bool BytesEqual(const U8* a, const U8* b, U32 n) {
@@ -574,8 +574,8 @@ extern "C" NOINLINE U32 THISCALL TTT_GD_HookedInstallCallbacks(void* self) {
         table[9]  = (U32)&TTT_GD_PassThruStopMsgFilter;
         table[10] = (U32)&TTT_GD_PassThruSetProgrammingVoltage;
         table[11] = (U32)&TTT_GD_PassThruReadVersion;
-        table[12] = (U32)&TTT_GD_PassThruGetLastError; // +238
-        table[13] = (U32)&TTT_GD_PassThruIoctl;         // +23C
+        table[12] = (U32)&TTT_GD_PassThruIoctl;         // +238
+        table[13] = (U32)&TTT_GD_PassThruGetLastError; // +23C
     }
     return 1;
 }
