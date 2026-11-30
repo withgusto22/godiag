@@ -37,47 +37,50 @@ jobs:
             $seven = "C:\Program Files\7-Zip\7z.exe"
           }
           if (-not $seven) { throw "7-Zip not found on Windows runner" }
-          New-Item -ItemType Directory -Force -Path "archive-unpacked","input","out","test-results" | Out-Null
+          New-Item -ItemType Directory -Force -Path "archive-unpacked","archive-inner","input","out","test-results" | Out-Null
           & $seven t $parts[0]
-          if ($LASTEXITCODE -eq 0) {
-            & $seven x $parts[0] "-oarchive-unpacked" -y
-            if ($LASTEXITCODE -ne 0) { throw "7-Zip extraction failed" }
-          } else {
-            $combined = "ttt-upload-combined.zip"
-            $stream = [IO.File]::Open($combined,[IO.FileMode]::Create)
-            try {
-              foreach ($part in $parts) {
-                $bytes = [IO.File]::ReadAllBytes($part)
-                $stream.Write($bytes,0,$bytes.Length)
-              }
-            } finally { $stream.Dispose() }
-            & $seven t $combined
-            if ($LASTEXITCODE -ne 0) { throw "Concatenated TTT upload is not a valid archive" }
-            & $seven x $combined "-oarchive-unpacked" -y
-            if ($LASTEXITCODE -ne 0) { throw "Archive extraction failed" }
-          }
-          $targetHash = "5E58692D58CA3FE282A3A5EEB2F534C31178A701E78C102497EEE4CBD7D3696"
-          $found = $null
-          $inventory = @()
-          Get-ChildItem "archive-unpacked" -Recurse -File | ForEach-Object {
-            if ($_.Length -ge 1024 -and $_.Length -le 30000000) {
-              $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash
-              if ($_.Extension -ieq ".exe") {
-                $inventory += "$($_.FullName) | $($_.Length) | $hash"
-              }
-              if ($hash -eq $targetHash) { $found = $_.FullName }
-            }
-          }
-          $inventory | Set-Content "test-results/archive-executable-inventory.txt"
-          if (-not $found) {
-            Get-Content "test-results/archive-executable-inventory.txt"
-            throw "The latest repository archive does not contain the selected ttt(1).exe hash"
-          }
-          Copy-Item $found "input/ttt.exe" -Force
-          "Source path: $found" | Set-Content "test-results/source-identity.txt"
-          "Source SHA-256: $targetHash" | Add-Content "test-results/source-identity.txt"
-          "Source bytes: $((Get-Item input/ttt.exe).Length)" | Add-Content "test-results/source-identity.txt"
+          if ($LASTEXITCODE -ne 0) { throw "Split archive test failed" }
+          & $seven x $parts[0] "-oarchive-unpacked" -y
+          if ($LASTEXITCODE -ne 0) { throw "7-Zip extraction failed" }
 
+          # Some split-upload tools unwrap only the inner ttt.zip file on the
+          # first pass. Expand any such nested archive as a second pass.
+          $nested = Get-ChildItem "archive-unpacked" -Recurse -File -Filter "*.zip" -ErrorAction SilentlyContinue
+          foreach ($zip in $nested) {
+            & $seven x $zip.FullName "-oarchive-inner" -y
+            if ($LASTEXITCODE -ne 0) { throw "Nested archive extraction failed: $($zip.FullName)" }
+          }
+
+          python - <<'PY'
+          from pathlib import Path
+          import hashlib, json, shutil, sys
+          roots=[Path("archive-unpacked"),Path("archive-inner")]
+          target="5e58692d58ca3fe282a3a5eeb2f534c31178a701e78c102497eee4cbfd7d3696"
+          inventory=[]
+          matches=[]
+          for root in roots:
+              if not root.exists(): continue
+              for p in root.rglob("*"):
+                  if not p.is_file(): continue
+                  try:
+                      size=p.stat().st_size
+                      sha=hashlib.sha256(p.read_bytes()).hexdigest() if size<=30_000_000 else ""
+                  except OSError as e:
+                      inventory.append({"path":str(p),"error":str(e)})
+                      continue
+                  row={"path":str(p),"size":size,"sha256":sha}
+                  if p.suffix.lower()==".exe" or sha==target: inventory.append(row)
+                  if sha==target: matches.append(p)
+          Path("test-results/archive-inventory.json").write_text(json.dumps(inventory,indent=2)+"\n")
+          print("Inventory files examined:",len(inventory))
+          for row in inventory: print(row)
+          if not matches:
+              raise SystemExit("No executable with the exact selected ttt(1).exe SHA-256 was present in the repository archive")
+          dest=Path("input/ttt.exe")
+          dest.parent.mkdir(parents=True,exist_ok=True)
+          shutil.copy2(matches[0],dest)
+          print("Selected source:",matches[0],"bytes:",dest.stat().st_size,"sha256:",hashlib.sha256(dest.read_bytes()).hexdigest())
+          PY
       - name: Locate 32-bit-capable Clang and LLD
         shell: pwsh
         run: |
