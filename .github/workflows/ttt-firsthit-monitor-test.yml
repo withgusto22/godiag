@@ -54,6 +54,7 @@ jobs:
         shell: msys2 {0}
         run: |
           cd monitor-src
+          sed -i 's/-static-libgcc -static-libstdc++/-static-libgcc -static-libstdc++ -static/g' build_mingw32.sh
           bash build_mingw32.sh
           objdump -f TTT_FirstHitMonitor.exe
           objdump -f DR_ProtectionSelfTest.exe
@@ -229,7 +230,7 @@ jobs:
                 "SizeOfImage",hex(size_image),"checksum",hex(checksum))
           print("Installer RVA:",hex(installer_rva),"direct caller RVAs:",[hex(x) for x in callers])
           PY
-          g++ -std=c++17 -O2 -Wall -Wextra -municode -mconsole -static-libgcc -static-libstdc++ \
+          g++ -std=c++17 -O2 -Wall -Wextra -municode -mconsole -static-libgcc -static-libstdc++ -static \
             TTT_FirstHitMonitor_synthetic.cpp -o TTT_FirstHitMonitor_synthetic.exe
           cp synthetic_target.exe ../test-results/
           cp TTT_FirstHitMonitor_synthetic.exe ../test-results/
