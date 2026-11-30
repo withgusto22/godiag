@@ -1,0 +1,110 @@
+name: Temporary TTT archive reconstruction
+
+on:
+  push:
+    branches:
+      - "temp/reconstruct-ttt-2026-11-30"
+    paths:
+      - ".github/workflows/temp-reconstruct-ttt.yml"
+      - "ttt.zip.001"
+      - "ttt.zip.002"
+      - "ttt.zip.003"
+      - "ttt.zip.004"
+
+permissions:
+  contents: read
+
+jobs:
+  reconstruct:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out exact uploaded parts
+        uses: actions/checkout@v4
+      - name: Verify parts, rebuild archive, extract and compare TTT
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y p7zip-full unzip
+          mkdir -p recovered-output/extracted
+
+          python3 - <<'PY'
+          from pathlib import Path
+          import hashlib, json
+
+          expected = {
+              "ttt.zip.001": "78a487274eaab80b9bb06c3849ff64060308308c",
+              "ttt.zip.002": "7e1450b4d36889b4e853ec562b0e582b594d4cc2",
+              "ttt.zip.003": "f768cbb782bf33b64535df0c78a4e2d5c92634ff",
+              "ttt.zip.004": "6d964d15781f0418c0847de34d40b43987ecc330",
+          }
+          report = []
+          chunks = []
+          for name, expected_sha in expected.items():
+              p = Path(name)
+              if not p.is_file() or p.stat().st_size == 0:
+                  raise SystemExit(f"Missing or empty upload part: {name}")
+              data = p.read_bytes()
+              git_sha = hashlib.sha1(b"blob " + str(len(data)).encode() + b"\\0" + data).hexdigest()
+              sha256 = hashlib.sha256(data).hexdigest()
+              if git_sha != expected_sha:
+                  raise SystemExit(f"Git blob SHA mismatch for {name}: {git_sha} != {expected_sha}")
+              report.append({
+                  "name": name, "size": len(data),
+                  "git_blob_sha": git_sha, "sha256": sha256,
+                  "verified": True
+              })
+              chunks.append(data)
+          Path("recovered-output/ttt.zip").write_bytes(b"".join(chunks))
+          Path("recovered-output/part_verification.json").write_text(json.dumps(report, indent=2))
+          print(json.dumps(report, indent=2))
+          PY
+
+          # Test the reassembled ZIP before extraction.
+          7z t recovered-output/ttt.zip
+          7z x -y -orecovered-output/extracted recovered-output/ttt.zip
+
+          python3 - <<'PY'
+          from pathlib import Path
+          import hashlib, json
+
+          expected_size = 7_845_376
+          expected_sha256 = "5e58692d58ca3fe282a3a5eeb2f534c31178a701e78c102497eee4cbfd7d3696"
+          files = []
+          matches = []
+          for p in sorted(Path("recovered-output/extracted").rglob("*")):
+              if not p.is_file():
+                  continue
+              data = p.read_bytes()
+              row = {
+                  "path": str(p.relative_to("recovered-output/extracted")),
+                  "size": len(data),
+                  "sha256": hashlib.sha256(data).hexdigest(),
+              }
+              files.append(row)
+              if p.name.lower() == "ttt.exe":
+                  matches.append(row | {
+                      "matches_uploaded_exe": len(data) == expected_size and row["sha256"] == expected_sha256
+                  })
+
+          report = {
+              "reference_uploaded_ttt_exe": {
+                  "size": expected_size, "sha256": expected_sha256
+              },
+              "extracted_files": files,
+              "ttt_exe_candidates": matches,
+              "exact_match_found": any(x["matches_uploaded_exe"] for x in matches)
+          }
+          Path("recovered-output/comparison_report.json").write_text(json.dumps(report, indent=2))
+          print(json.dumps(report, indent=2))
+          if not matches:
+              raise SystemExit("Archive extracted successfully but contains no ttt.exe")
+          PY
+      - name: Upload reconstructed archive and extracted files
+        uses: actions/upload-artifact@v4
+        with:
+          name: ttt-reconstructed-2026-11-30
+          path: recovered-output/
+          if-no-files-found: error
+          retention-days: 3
