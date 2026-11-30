@@ -63,14 +63,14 @@ jobs:
             $vs = & $vswhere -latest -products "*" -property installationPath
             if ($vs) {
               $llvm = Join-Path $vs "VC\Tools\Llvm\bin"
-              if (Test-Path (Join-Path $llvm "clang-cl.exe")) {
-                $clang = Join-Path $llvm "clang-cl.exe"
+              if (Test-Path (Join-Path $llvm "clang++.exe")) {
+                $clang = Join-Path $llvm "clang++.exe"
                 $lld = Join-Path $llvm "lld-link.exe"
               }
             }
           }
-          if (-not $clang -and (Test-Path "C:\Program Files\LLVM\bin\clang-cl.exe")) {
-            $clang = "C:\Program Files\LLVM\bin\clang-cl.exe"
+          if (-not $clang -and (Test-Path "C:\Program Files\LLVM\bin\clang++.exe")) {
+            $clang = "C:\Program Files\LLVM\bin\clang++.exe"
             $lld = "C:\Program Files\LLVM\bin\lld-link.exe"
           }
           if (-not $clang -or -not (Test-Path $clang)) { throw "clang-cl not found in Windows runner image" }
@@ -84,7 +84,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          & $env:CLANGCL --target=i686-pc-windows-msvc /std:c++17 /EHs-c- /GR- /GS- /O1 /clang:-fno-builtin /clang:-Oz /c src/godiag_ttt_integrated_bootstrap.cpp -o out/godiag_ttt_integrated_bootstrap.obj
+          & $env:CLANGXXCL --target=i686-pc-windows-msvc -std=c++17 -fms-extensions -fms-compatibility -fno-exceptions -fno-rtti -fno-stack-protector -fno-builtin -Oz -c src/godiag_ttt_integrated_bootstrap.cpp -o out/godiag_ttt_integrated_bootstrap.obj
           if ($LASTEXITCODE -ne 0) { throw "Clang x86 compile failed" }
           & $env:LLDLINK /dll /noentry /nodefaultlib /machine:x86 /base:0x00400000 /dynamicbase /nxcompat /merge:.rdata=.text /merge:.data=.text /merge:.bss=.text /section:.text,ERW /out:out/bridge_payload.dll /map:out/bridge_payload.map out/godiag_ttt_integrated_bootstrap.obj
           if ($LASTEXITCODE -ne 0) { throw "LLD x86 payload link failed" }
