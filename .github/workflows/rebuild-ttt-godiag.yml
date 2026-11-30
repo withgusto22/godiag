@@ -1,0 +1,223 @@
+name: TTT GoDiag in-executable rebuild and Windows runtime validation
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [tmp-ttt-godiag-rebuild]
+    paths:
+      - "src/godiag_ttt_integrated_bootstrap.cpp"
+      - "tools/build_ttt_godiag.py"
+      - ".github/workflows/rebuild-ttt-godiag.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-run-x86:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Reassemble latest TTT upload and verify exact source executable
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $parts = @("ttt.zip.001", "ttt.zip.002", "ttt.zip.003", "ttt.zip.004")
+          foreach ($part in $parts) {
+            if (-not (Test-Path $part)) { throw "Missing repository upload part: $part" }
+          }
+          $seven = (Get-Command 7z.exe -ErrorAction SilentlyContinue).Source
+          if (-not $seven -and (Test-Path "C:\Program Files\7-Zip\7z.exe")) {
+            $seven = "C:\Program Files\7-Zip\7z.exe"
+          }
+          if (-not $seven) { throw "7-Zip not found on Windows runner" }
+          New-Item -ItemType Directory -Force -Path "archive-unpacked","input","out","test-results" | Out-Null
+          & $seven t $parts[0]
+          if ($LASTEXITCODE -eq 0) {
+            & $seven x $parts[0] "-oarchive-unpacked" -y
+            if ($LASTEXITCODE -ne 0) { throw "7-Zip extraction failed" }
+          } else {
+            $combined = "ttt-upload-combined.zip"
+            $stream = [IO.File]::Open($combined,[IO.FileMode]::Create)
+            try {
+              foreach ($part in $parts) {
+                $bytes = [IO.File]::ReadAllBytes($part)
+                $stream.Write($bytes,0,$bytes.Length)
+              }
+            } finally { $stream.Dispose() }
+            & $seven t $combined
+            if ($LASTEXITCODE -ne 0) { throw "Concatenated TTT upload is not a valid archive" }
+            & $seven x $combined "-oarchive-unpacked" -y
+            if ($LASTEXITCODE -ne 0) { throw "Archive extraction failed" }
+          }
+          $targetHash = "5E58692D58CA3FE282A3A5EEB2F534C31178A701E78C102497EEE4CBD7D3696"
+          $found = $null
+          $inventory = @()
+          Get-ChildItem "archive-unpacked" -Recurse -File | ForEach-Object {
+            if ($_.Length -ge 1024 -and $_.Length -le 30000000) {
+              $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash
+              if ($_.Extension -ieq ".exe") {
+                $inventory += "$($_.FullName) | $($_.Length) | $hash"
+              }
+              if ($hash -eq $targetHash) { $found = $_.FullName }
+            }
+          }
+          $inventory | Set-Content "test-results/archive-executable-inventory.txt"
+          if (-not $found) {
+            Get-Content "test-results/archive-executable-inventory.txt"
+            throw "The latest repository archive does not contain the selected ttt(1).exe hash"
+          }
+          Copy-Item $found "input/ttt.exe" -Force
+          "Source path: $found" | Set-Content "test-results/source-identity.txt"
+          "Source SHA-256: $targetHash" | Add-Content "test-results/source-identity.txt"
+          "Source bytes: $((Get-Item input/ttt.exe).Length)" | Add-Content "test-results/source-identity.txt"
+
+      - name: Locate 32-bit-capable Clang and LLD
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $clang = $null
+          $lld = $null
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} "Microsoft Visual Studio\Installer\vswhere.exe"
+          if (Test-Path $vswhere) {
+            $vs = & $vswhere -latest -products "*" -property installationPath
+            if ($vs) {
+              $llvm = Join-Path $vs "VC\Tools\Llvm\bin"
+              if (Test-Path (Join-Path $llvm "clang-cl.exe")) {
+                $clang = Join-Path $llvm "clang-cl.exe"
+                $lld = Join-Path $llvm "lld-link.exe"
+              }
+            }
+          }
+          if (-not $clang -and (Test-Path "C:\Program Files\LLVM\bin\clang-cl.exe")) {
+            $clang = "C:\Program Files\LLVM\bin\clang-cl.exe"
+            $lld = "C:\Program Files\LLVM\bin\lld-link.exe"
+          }
+          if (-not $clang -or -not (Test-Path $clang)) { throw "clang-cl not found in Windows runner image" }
+          if (-not $lld -or -not (Test-Path $lld)) { throw "lld-link not found beside clang-cl" }
+          "CLANGCL=$clang" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "LLDLINK=$lld" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          & $clang --version
+          & $lld --version
+
+      - name: Compile freestanding x86 GoDiag bridge and TLS bootstrap
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          & $env:CLANGCL --target=i686-pc-windows-msvc -std=c++17 -fms-extensions -fms-compatibility -fno-exceptions -fno-rtti -fno-stack-protector -fno-builtin -Oz -c src/godiag_ttt_integrated_bootstrap.cpp -o out/godiag_ttt_integrated_bootstrap.obj
+          if ($LASTEXITCODE -ne 0) { throw "Clang x86 compile failed" }
+          & $env:LLDLINK /dll /noentry /nodefaultlib /machine:x86 /base:0x00400000 /dynamicbase /nxcompat /merge:.rdata=.text /merge:.data=.text /merge:.bss=.text /section:.text,ERW /out:out/bridge_payload.dll /map:out/bridge_payload.map out/godiag_ttt_integrated_bootstrap.obj
+          if ($LASTEXITCODE -ne 0) { throw "LLD x86 payload link failed" }
+          python - <<'PY'
+          import struct
+          from pathlib import Path
+          b=Path("out/bridge_payload.dll").read_bytes()
+          p=struct.unpack_from("<I",b,0x3c)[0]
+          assert b[p:p+4]==b"PE\0\0"
+          opt=p+24
+          assert struct.unpack_from("<H",b,opt)[0]==0x10b
+          assert struct.unpack_from("<H",b,p+6)[0]==2
+          assert struct.unpack_from("<II",b,opt+96+8)==(0,0)
+          print("Freestanding x86 payload PE validated; no static imports")
+          PY
+
+      - name: Build single-file TTT image and verify PE layout
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          python tools/build_ttt_godiag.py --input input/ttt.exe --payload out/bridge_payload.dll --map out/bridge_payload.map --output out/ttt.exe --report out/build-validation.json
+          if ($LASTEXITCODE -ne 0) { throw "TTT image builder failed" }
+          Copy-Item out/ttt.exe test-results/ttt.exe -Force
+          Copy-Item out/build-validation.json test-results/build-validation.json -Force
+
+      - name: Launch protected TTT and inspect the post-unpack hook state
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force -Path "test-run" | Out-Null
+          Copy-Item "out/ttt.exe" "test-run/ttt.exe" -Force
+          $p = Start-Process -FilePath "$PWD/test-run/ttt.exe" -WorkingDirectory "$PWD/test-run" -PassThru
+          "ProcessId=$($p.Id)" | Set-Content "test-results/windows-runtime.txt"
+          Add-Type @"
+          using System;
+          using System.Runtime.InteropServices;
+          public static class NativeRead {
+            [DllImport("kernel32.dll", SetLastError=true)]
+            public static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
+            [DllImport("kernel32.dll", SetLastError=true)]
+            [return: MarshalAs(UnmanagedType.Bool)]
+            public static extern bool ReadProcessMemory(IntPtr process, IntPtr address, byte[] buffer, IntPtr size, out IntPtr read);
+            [DllImport("kernel32.dll", SetLastError=true)]
+            [return: MarshalAs(UnmanagedType.Bool)]
+            public static extern bool CloseHandle(IntPtr handle);
+          }
+          "@
+          $report = Get-Content "out/build-validation.json" -Raw | ConvertFrom-Json
+          $stateRva = [Convert]::ToUInt32($report.bootstrap_state_rva.Substring(2),16)
+          $countRva = [Convert]::ToUInt32($report.callback_install_count_rva.Substring(2),16)
+          $hookRva = 0x3A360
+          $procHandle = [IntPtr]::Zero
+          $armed = $false
+          $installCount = 0
+          $exitSeen = $false
+          for ($i=0; $i -lt 45; $i++) {
+            Start-Sleep -Seconds 1
+            $p.Refresh()
+            if ($p.HasExited) {
+              $exitSeen = $true
+              "Process exited early with code $($p.ExitCode)" | Add-Content "test-results/windows-runtime.txt"
+              break
+            }
+            try {
+              $base = $p.MainModule.BaseAddress
+              if ($procHandle -eq [IntPtr]::Zero) { $procHandle = [NativeRead]::OpenProcess(0x0410,$false,$p.Id) }
+              if ($procHandle -eq [IntPtr]::Zero) { continue }
+              $buf = New-Object byte[] 4
+              $read = [IntPtr]::Zero
+              $ok = [NativeRead]::ReadProcessMemory($procHandle,[IntPtr]::Add($base,[int]$stateRva),$buf,[IntPtr]4,[ref]$read)
+              if (-not $ok -or $read.ToInt64() -ne 4) { continue }
+              $state = [BitConverter]::ToInt32($buf,0)
+              [NativeRead]::ReadProcessMemory($procHandle,[IntPtr]::Add($base,[int]$countRva),$buf,[IntPtr]4,[ref]$read) | Out-Null
+              $installCount = [BitConverter]::ToUInt32($buf,0)
+              $patch = New-Object byte[] 7
+              [NativeRead]::ReadProcessMemory($procHandle,[IntPtr]::Add($base,$hookRva),$patch,[IntPtr]7,[ref]$read) | Out-Null
+              $patchText = [BitConverter]::ToString($patch)
+              "Poll=$i Base=$($base.ToString('X8')) BootstrapState=$state InstallerCalls=$installCount InstallerBytes=$patchText" | Add-Content "test-results/windows-runtime.txt"
+              if ($state -eq 2 -and $patch[0] -eq 0xE9 -and $patch[5] -eq 0x90 -and $patch[6] -eq 0x90) {
+                $armed = $true
+                if ($installCount -gt 0) { break }
+              }
+              if ($state -eq -1) { break }
+            } catch {
+              "Inspection warning: $($_.Exception.Message)" | Add-Content "test-results/windows-runtime.txt"
+            }
+          }
+          if ($procHandle -ne [IntPtr]::Zero) { [NativeRead]::CloseHandle($procHandle) | Out-Null }
+          if ($armed -and $installCount -gt 0) {
+            "RESULT=PASS: post-unpack hook armed and native installer call observed" | Add-Content "test-results/windows-runtime.txt"
+          } elseif ($armed) {
+            "RESULT=PARTIAL: detour armed but no callback-installer call observed during window" | Add-Content "test-results/windows-runtime.txt"
+          } elseif ($exitSeen) {
+            "RESULT=FAIL: TTT exited before hook could be observed" | Add-Content "test-results/windows-runtime.txt"
+            throw "TTT exited before post-unpack hook validation"
+          } else {
+            "RESULT=FAIL: hook not observed armed within 45 seconds" | Add-Content "test-results/windows-runtime.txt"
+            throw "Post-unpack GoDiag bootstrap did not arm"
+          }
+
+      - name: Upload build and Windows runtime evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ttt-godiag-integrated-windows-test
+          path: |
+            out/**
+            test-results/**
+          if-no-files-found: warn
+          retention-days: 7
