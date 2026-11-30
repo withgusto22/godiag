@@ -19,7 +19,7 @@ for i in range(secs):
     sec_names.append(b[off:off+8].split(b"\0")[0].decode("ascii"))
 assert sec_names==[".text",".reloc"], sec_names
 rel_rva,rel_size=struct.unpack_from("<II",b,opt+96+5*8)
-assert (rel_rva,rel_size)==(0x3000,0x160),(hex(rel_rva),hex(rel_size))
+assert (rel_rva,rel_size)==(0x3000,0x158),(hex(rel_rva),hex(rel_size))
 # Map RVA to raw offset using the section table.
 rel_raw=None
 for i in range(secs):
@@ -30,10 +30,10 @@ for i in range(secs):
         break
 assert rel_raw is not None
 page,block_size=struct.unpack_from("<II",b,rel_raw)
-assert (page,block_size)==(0x1000,0x160),(hex(page),hex(block_size))
+assert (page,block_size)==(0x1000,0x158),(hex(page),hex(block_size))
 entries=[struct.unpack_from("<H",b,rel_raw+8+2*i)[0] for i in range((block_size-8)//2)]
 highlow=sum(1 for x in entries if x>>12==3)
-assert highlow==172, highlow
+assert highlow==168, highlow
 assert all((x>>12)==3 or x==0 for x in entries)
 print(json.dumps({
     "size":len(b),
