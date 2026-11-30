@@ -36,9 +36,7 @@ def main():
                         h.update(chunk)
                 digest = h.hexdigest()
                 row = {"path": str(p), "size": size, "sha256": digest}
-                if p.suffix.lower() == ".exe" or digest == target:
-                    inventory.append(row)
-                if digest == target:
+                try:\n                    with p.open("rb") as stream:\n                        magic = stream.read(2)\n                except OSError:\n                    magic = b""\n                row["pe_candidate"] = magic == b"MZ"\n                inventory.append(row)\n                if digest == target:
                     matches.append(p)
             except OSError as exc:
                 inventory.append({"path": str(p), "error": str(exc)})
@@ -46,7 +44,7 @@ def main():
     report = Path(args.report)
     report.parent.mkdir(parents=True, exist_ok=True)
     report.write_text(json.dumps(inventory, indent=2) + "\n", encoding="utf-8")
-    print("Executable inventory:")
+    print("All extracted-file inventory (MZ indicates PE candidate):")
     for row in inventory:
         print(json.dumps(row, sort_keys=True))
     if len(matches) != 1:
