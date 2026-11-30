@@ -69,7 +69,7 @@ jobs:
             @{ Label = "COUNT"; Name = "_g_CallbackInstallCount" }
           )
           foreach ($item in $symbols) {
-            $pattern = "\\b([0-9A-Fa-f]{8,16})\\s+$([regex]::Escape($item.Name))\\b"
+            $pattern = "\b([0-9A-Fa-f]{8,16})\s+$([regex]::Escape($item.Name))\b"
             $match = [regex]::Match($mapText, $pattern)
             if (-not $match.Success) { throw "Missing map symbol: $($item.Name)" }
             Write-Output ("BRIDGE_MAP_{0}={1}" -f $item.Label, $match.Groups[1].Value)
