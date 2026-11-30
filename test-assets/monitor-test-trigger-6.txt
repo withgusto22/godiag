@@ -1,0 +1,1 @@
+Trigger static MinGW runtime build for full external monitor test.
