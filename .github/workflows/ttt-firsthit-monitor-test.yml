@@ -1,6 +1,9 @@
 name: TTT first-hit monitor Windows runtime test (temporary)
 
 on:
+  pull_request:
+    branches:
+      - main
   push:
     branches:
       - tmp-firsthit-monitor-windows-test
@@ -253,6 +256,7 @@ jobs:
             if (-not (Select-String -Path "../test-results/TTT_FirstHitMonitor.log" -Pattern "All monitor breakpoints removed; original per-thread DR state restored" -Quiet)) { throw "Breakpoint restoration missing" }
             if (-not (Select-String -Path "../test-results/TTT_FirstHitMonitor.log" -Pattern "firstHit=yes" -Quiet)) { throw "First-hit event missing" }
             if (-not (Test-Path "../monitor-src/synthetic_protection_transitions.txt")) { throw "Synthetic worker did not finish the protection transition and installer call" }
+            Copy-Item "synthetic_protection_transitions.txt" "../test-results/synthetic_protection_transitions.txt"
             Get-Content "../test-results/TTT_FirstHitMonitor.log"
           } finally { Pop-Location }
 
