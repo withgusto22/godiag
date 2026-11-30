@@ -587,13 +587,8 @@ extern "C" NOINLINE U32 THISCALL TTT_GD_HookedInstallCallbacks(void* self) {
     if (*(U32*)((U8*)self + 0x204) == 0) return 0;
 
     U32* table = (U32*)((U8*)self + 0x208);
-    // This is a complete OpenPort-to-GoDiag replacement. Never leave native
-    // OpenPort callbacks installed when GoDiag is unavailable.
-    if (!EnsureGoDiag()) {
-        for (U32 i = 0; i < 14; ++i) table[i] = 0;
-        return 0;
-    }
-
+    // Keep provider initialization out of callback-table installation.
+    // The wrappers load GoDiag lazily on the first J2534 operation.
     table[0]  = (U32)&TTT_GD_PassThruOpen;
     table[1]  = (U32)&TTT_GD_PassThruClose;
     table[2]  = (U32)&TTT_GD_PassThruConnect;
