@@ -148,7 +148,7 @@ jobs:
             -Wl,--disable-dynamicbase -Wl,--image-base,0x400000 \
             synthetic_target.cpp -o synthetic_target.exe
           file synthetic_target.exe
-          python - <<'PY'
+          /c/hostedtoolcache/windows/Python/3.12.10/x64/python.exe - <<'PY'
           from pathlib import Path
           import re, struct, json
 
