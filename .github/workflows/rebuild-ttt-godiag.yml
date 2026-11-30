@@ -51,36 +51,7 @@ jobs:
             if ($LASTEXITCODE -ne 0) { throw "Nested archive extraction failed: $($zip.FullName)" }
           }
 
-          python - <<'PY'
-          from pathlib import Path
-          import hashlib, json, shutil, sys
-          roots=[Path("archive-unpacked"),Path("archive-inner")]
-          target="5e58692d58ca3fe282a3a5eeb2f534c31178a701e78c102497eee4cbfd7d3696"
-          inventory=[]
-          matches=[]
-          for root in roots:
-              if not root.exists(): continue
-              for p in root.rglob("*"):
-                  if not p.is_file(): continue
-                  try:
-                      size=p.stat().st_size
-                      sha=hashlib.sha256(p.read_bytes()).hexdigest() if size<=30_000_000 else ""
-                  except OSError as e:
-                      inventory.append({"path":str(p),"error":str(e)})
-                      continue
-                  row={"path":str(p),"size":size,"sha256":sha}
-                  if p.suffix.lower()==".exe" or sha==target: inventory.append(row)
-                  if sha==target: matches.append(p)
-          Path("test-results/archive-inventory.json").write_text(json.dumps(inventory,indent=2)+"\n")
-          print("Inventory files examined:",len(inventory))
-          for row in inventory: print(row)
-          if not matches:
-              raise SystemExit("No executable with the exact selected ttt(1).exe SHA-256 was present in the repository archive")
-          dest=Path("input/ttt.exe")
-          dest.parent.mkdir(parents=True,exist_ok=True)
-          shutil.copy2(matches[0],dest)
-          print("Selected source:",matches[0],"bytes:",dest.stat().st_size,"sha256:",hashlib.sha256(dest.read_bytes()).hexdigest())
-          PY
+          python tools/find_ttt.py --roots archive-unpacked archive-inner --sha256 5e58692d58ca3fe282a3a5eeb2f534c31178a701e78c102497eee4cbfd7d3696 --output input/ttt.exe --report test-results/archive-inventory.json
       - name: Locate 32-bit-capable Clang and LLD
         shell: pwsh
         run: |
