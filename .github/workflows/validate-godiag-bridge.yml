@@ -30,19 +30,19 @@ jobs:
             $vs = & $vswhere -latest -products "*" -property installationPath
             if ($vs) {
               $dir = Join-Path $vs "VC\Tools\Llvm\bin"
-              if (Test-Path (Join-Path $dir "clang-cl.exe")) {
-                $clang = Join-Path $dir "clang-cl.exe"
+              if (Test-Path (Join-Path $dir "clang++.exe")) {
+                $clang = Join-Path $dir "clang++.exe"
                 $lld = Join-Path $dir "lld-link.exe"
               }
             }
           }
-          if (-not $clang -and (Test-Path "C:\Program Files\LLVM\bin\clang-cl.exe")) {
-            $clang = "C:\Program Files\LLVM\bin\clang-cl.exe"
+          if (-not $clang -and (Test-Path "C:\Program Files\LLVM\bin\clang++.exe")) {
+            $clang = "C:\Program Files\LLVM\bin\clang++.exe"
             $lld = "C:\Program Files\LLVM\bin\lld-link.exe"
           }
           if (-not $clang -or -not (Test-Path $clang)) { throw "clang-cl unavailable" }
           if (-not $lld -or -not (Test-Path $lld)) { throw "lld-link unavailable" }
-          "CLANG=$clang" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "CLANGXX=$clang" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "LLD=$lld" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           & $clang --version
           & $lld --version
@@ -52,7 +52,7 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           New-Item -ItemType Directory -Force -Path "bridge-out" | Out-Null
-          & $env:CLANG --target=i686-pc-windows-msvc /std:c++17 /EHs-c- /GR- /GS- /O1 /clang:-fno-builtin /clang:-Oz /c src/godiag_ttt_integrated_bootstrap.cpp -o bridge-out/godiag_ttt_integrated_bootstrap.obj
+          & $env:CLANGXX --target=i686-pc-windows-msvc -std=c++17 -fms-extensions -fms-compatibility -fno-exceptions -fno-rtti -fno-stack-protector -fno-builtin -Oz -c src/godiag_ttt_integrated_bootstrap.cpp -o bridge-out/godiag_ttt_integrated_bootstrap.obj
           if ($LASTEXITCODE -ne 0) { throw "x86 bridge object compile failed" }
           & $env:LLD /dll /noentry /nodefaultlib /machine:x86 /base:0x00400000 /dynamicbase /nxcompat /merge:.rdata=.text /merge:.data=.text /merge:.bss=.text /section:.text,ERW /out:bridge-out/bridge_payload.dll /map:bridge-out/bridge_payload.map bridge-out/godiag_ttt_integrated_bootstrap.obj
           if ($LASTEXITCODE -ne 0) { throw "x86 bridge link failed" }
