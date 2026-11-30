@@ -238,7 +238,8 @@ jobs:
           PY
           g++ -std=c++17 -O2 -Wall -Wextra -municode -mconsole -static-libgcc -static-libstdc++ \
             TTT_FirstHitMonitor_synthetic.cpp -o TTT_FirstHitMonitor_synthetic.exe
-          cp synthetic_target.exe TTT_FirstHitMonitor_synthetic.exe ../test-results/
+          cp synthetic_target.exe ../test-results/
+          cp TTT_FirstHitMonitor_synthetic.exe ../test-results/
           cp ../test-results/synthetic_target_manifest.json .
           cp synthetic_protection_transitions.txt ../test-results/ 2>/dev/null || true
 
