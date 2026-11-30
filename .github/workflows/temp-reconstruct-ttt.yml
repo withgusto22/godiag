@@ -1,4 +1,4 @@
-name: Temporary TTT archive reconstruction
+name: Temporary TTT dump reconstruction
 
 on:
   push:
@@ -17,17 +17,17 @@ permissions:
 jobs:
   reconstruct:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - name: Check out exact uploaded parts
         uses: actions/checkout@v4
-      - name: Verify parts, rebuild archive, extract and compare TTT
+      - name: Verify parts, rebuild archive and extract dump
         shell: bash
         run: |
           set -euo pipefail
           sudo apt-get update
           sudo apt-get install -y p7zip-full unzip
-          mkdir -p recovered-output/extracted
+          mkdir -p recovered-output/extracted recovered-output/dump_analysis
 
           python3 - <<'PY'
           from pathlib import Path
@@ -39,21 +39,18 @@ jobs:
               "ttt.zip.003": "f768cbb782bf33b64535df0c78a4e2d5c92634ff",
               "ttt.zip.004": "6d964d15781f0418c0847de34d40b43987ecc330",
           }
-          report = []
-          chunks = []
+          report, chunks = [], []
           for name, expected_sha in expected.items():
               p = Path(name)
               if not p.is_file() or p.stat().st_size == 0:
                   raise SystemExit(f"Missing or empty upload part: {name}")
               data = p.read_bytes()
               git_sha = subprocess.check_output(["git", "hash-object", str(p)], text=True).strip()
-              sha256 = hashlib.sha256(data).hexdigest()
               if git_sha != expected_sha:
                   raise SystemExit(f"Git blob SHA mismatch for {name}: {git_sha} != {expected_sha}")
               report.append({
-                  "name": name, "size": len(data),
-                  "git_blob_sha": git_sha, "sha256": sha256,
-                  "verified": True
+                  "name": name, "size": len(data), "git_blob_sha": git_sha,
+                  "sha256": hashlib.sha256(data).hexdigest(), "verified": True
               })
               chunks.append(data)
           Path("recovered-output/ttt.zip").write_bytes(b"".join(chunks))
@@ -61,50 +58,192 @@ jobs:
           print(json.dumps(report, indent=2))
           PY
 
-          # Test the reassembled ZIP before extraction.
           7z t recovered-output/ttt.zip
           7z x -y -orecovered-output/extracted recovered-output/ttt.zip
 
           python3 - <<'PY'
           from pathlib import Path
-          import hashlib, json
+          import hashlib, json, struct
 
-          expected_size = 7_845_376
-          expected_sha256 = "5e58692d58ca3fe282a3a5eeb2f534c31178a701e78c102497eee4cbfd7d3696"
-          files = []
-          matches = []
-          for p in sorted(Path("recovered-output/extracted").rglob("*")):
-              if not p.is_file():
-                  continue
-              data = p.read_bytes()
-              row = {
-                  "path": str(p.relative_to("recovered-output/extracted")),
-                  "size": len(data),
-                  "sha256": hashlib.sha256(data).hexdigest(),
-              }
-              files.append(row)
-              if p.name.lower() == "ttt.exe":
-                  matches.append(row | {
-                      "matches_uploaded_exe": len(data) == expected_size and row["sha256"] == expected_sha256
+          dump_path = next((p for p in Path("recovered-output/extracted").rglob("*")
+                            if p.is_file() and p.suffix.lower() == ".dmp"), None)
+          if dump_path is None:
+              raise SystemExit("No .DMP file found in reconstructed ZIP")
+          dump = dump_path.read_bytes()
+          if dump[:4] != b"MDMP":
+              raise SystemExit(f"Invalid minidump signature in {dump_path}: {dump[:4]!r}")
+
+          def u32(buf, off): return struct.unpack_from("<I", buf, off)[0]
+          def u64(buf, off): return struct.unpack_from("<Q", buf, off)[0]
+
+          stream_count = u32(dump, 8)
+          directory_rva = u32(dump, 12)
+          streams = {}
+          for i in range(stream_count):
+              typ, size, rva = struct.unpack_from("<III", dump, directory_rva + i * 12)
+              streams[typ] = (size, rva)
+
+          modules = []
+          if 4 in streams:
+              _, rva = streams[4]
+              count = u32(dump, rva)
+              for i in range(count):
+                  off = rva + 4 + i * 108
+                  base, image_size, checksum, timestamp, name_rva = struct.unpack_from("<QIIII", dump, off)
+                  if name_rva + 4 <= len(dump):
+                      name_len = u32(dump, name_rva)
+                      name = dump[name_rva + 4:name_rva + 4 + name_len].decode("utf-16le", "replace")
+                  else:
+                      name = "<invalid module-name RVA>"
+                  modules.append({
+                      "name": name, "base": base, "size": image_size,
+                      "checksum": checksum, "timestamp": timestamp
                   })
 
-          report = {
-              "reference_uploaded_ttt_exe": {
-                  "size": expected_size, "sha256": expected_sha256
-              },
-              "extracted_files": files,
-              "ttt_exe_candidates": matches,
-              "exact_match_found": any(x["matches_uploaded_exe"] for x in matches)
+          ranges = []
+          if 9 in streams:
+              _, rva = streams[9]
+              count = u64(dump, rva)
+              cursor = u64(dump, rva + 8)
+              for i in range(count):
+                  va, size = struct.unpack_from("<QQ", dump, rva + 16 + i * 16)
+                  ranges.append((va, size, cursor))
+                  cursor += size
+          elif 5 in streams:
+              _, rva = streams[5]
+              count = u32(dump, rva)
+              for i in range(count):
+                  off = rva + 4 + i * 16
+                  va = u64(dump, off)
+                  size, data_rva = struct.unpack_from("<II", dump, off + 8)
+                  ranges.append((va, size, data_rva))
+          else:
+              raise SystemExit("No Memory64ListStream (9) or MemoryListStream (5) found")
+
+          def pe_summary(image):
+              result = {"mz": image[:2] == b"MZ"}
+              if not result["mz"] or len(image) < 0x40:
+                  return result
+              peoff = u32(image, 0x3c)
+              if peoff + 24 > len(image) or image[peoff:peoff+4] != b"PE\\0\\0":
+                  result["pe_header_found"] = False
+                  return result
+              machine, nsections, timestamp, symptr, nsyms, opt_size, characteristics = struct.unpack_from("<HHIIIHH", image, peoff + 4)
+              opt = peoff + 24
+              magic = struct.unpack_from("<H", image, opt)[0]
+              entry = u32(image, opt + 16)
+              if magic == 0x10b:
+                  image_base = u32(image, opt + 28)
+                  size_image = u32(image, opt + 56)
+                  is_64 = False
+              elif magic == 0x20b:
+                  image_base = u64(image, opt + 24)
+                  size_image = u32(image, opt + 56)
+                  is_64 = True
+              else:
+                  image_base, size_image, is_64 = None, None, None
+              sections = []
+              sec_off = opt + opt_size
+              for j in range(nsections):
+                  q = sec_off + j * 40
+                  if q + 40 > len(image): break
+                  name = image[q:q+8].split(b"\\0",1)[0].decode("ascii","replace")
+                  vsize, va, rawsize, rawptr = struct.unpack_from("<IIII", image, q+8)
+                  flags = struct.unpack_from("<I", image, q+36)[0]
+                  sections.append({"name":name,"virtual_size":vsize,"rva":va,
+                                   "raw_size":rawsize,"raw_offset":rawptr,"flags":flags})
+              result.update({
+                  "pe_header_found": True, "machine": hex(machine),
+                  "machine_name": "x86" if machine == 0x14c else ("x64" if machine == 0x8664 else "other"),
+                  "number_of_sections": nsections, "timestamp": timestamp,
+                  "optional_header_magic": hex(magic), "is_64_bit": is_64,
+                  "image_base": hex(image_base) if image_base is not None else None,
+                  "size_of_image": hex(size_image) if size_image is not None else None,
+                  "entry_rva": hex(entry), "sections": sections
+              })
+              return result
+
+          target_indices = [i for i,m in enumerate(modules)
+                            if Path(m["name"].replace("\\\\","/")).name.lower() == "ttt.exe"]
+          if target_indices:
+              selected_index = target_indices[0]
+              selection_reason = "module basename exactly ttt.exe"
+          elif modules:
+              selected_index = 0
+              selection_reason = "fallback to first module in minidump module list"
+          else:
+              raise SystemExit("Minidump has no ModuleListStream entries")
+
+          selected = modules[selected_index]
+          image_base, image_size = selected["base"], selected["size"]
+          if image_size <= 0 or image_size > 256 * 1024 * 1024:
+              raise SystemExit(f"Implausible selected module SizeOfImage: {image_size}")
+
+          image = bytearray(image_size)
+          mapped = bytearray(image_size)
+          covered = 0
+          used_ranges = 0
+          for va, size, file_off in ranges:
+              lo, hi = max(va, image_base), min(va + size, image_base + image_size)
+              if lo >= hi:
+                  continue
+              src = file_off + (lo - va)
+              dst = lo - image_base
+              amount = hi - lo
+              if src < 0 or src + amount > len(dump):
+                  continue
+              image[dst:dst+amount] = dump[src:src+amount]
+              mapped[dst:dst+amount] = b"\\x01" * amount
+              covered += amount
+              used_ranges += 1
+
+          out_image = Path("recovered-output/dump_analysis/selected_module_memory_image.bin")
+          out_image.write_bytes(image)
+          Path("recovered-output/dump_analysis/selected_module_coverage.bin").write_bytes(mapped)
+
+          expected = {
+              "file_size": 7845376,
+              "sha256": "5e58692d58ca3fe282a3a5eeb2f534c31178a701e78c102497eee4cbfd7d3696",
+              "pe32_machine": "0x14c",
+              "image_base": "0x400000",
+              "size_of_image": "0x11da000",
+              "disk_entry_rva": "0x11d9000"
           }
-          Path("recovered-output/comparison_report.json").write_text(json.dumps(report, indent=2))
-          print(json.dumps(report, indent=2))
-          if not matches:
-              raise SystemExit("Archive extracted successfully but contains no ttt.exe")
+          summary = {
+              "dump": {
+                  "name": dump_path.name, "size": len(dump),
+                  "sha256": hashlib.sha256(dump).hexdigest(),
+                  "stream_count": stream_count,
+                  "stream_types": sorted(streams.keys()),
+                  "memory_ranges": len(ranges)
+              },
+              "modules": modules,
+              "selected_module_index": selected_index,
+              "selection_reason": selection_reason,
+              "selected_module": selected,
+              "reconstructed_image": {
+                  "path": str(out_image), "size": len(image),
+                  "sha256": hashlib.sha256(image).hexdigest(),
+                  "mapped_bytes": covered, "mapped_percent": round(100*covered/image_size, 3),
+                  "source_memory_ranges_used": used_ranges,
+                  "pe_headers": pe_summary(image)
+              },
+              "uploaded_disk_exe_reference": expected,
+              "comparison_limits": [
+                  "The archive contains a minidump, not the standalone ttt.exe file.",
+                  "The reconstructed image is the process memory image: relocations, unpacked code, overwritten pages and missing pages may differ from the original on-disk PE.",
+                  "A matching PE machine, image base, SizeOfImage and section layout supports module identity but is not a byte-for-byte executable comparison."
+              ]
+          }
+          Path("recovered-output/dump_analysis/minidump_analysis.json").write_text(json.dumps(summary, indent=2))
+          print(json.dumps(summary, indent=2))
+          if covered == 0:
+              raise SystemExit("No bytes for selected module were recovered from minidump memory streams")
           PY
-      - name: Upload reconstructed archive and extracted files
+      - name: Upload reconstructed dump and process image
         uses: actions/upload-artifact@v4
         with:
-          name: ttt-reconstructed-2026-11-30
+          name: ttt-dump-reconstruction-2026-11-30
           path: recovered-output/
           if-no-files-found: error
           retention-days: 3
