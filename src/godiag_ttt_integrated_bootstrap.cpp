@@ -454,6 +454,8 @@ extern "C" NOINLINE U32 __cdecl TTT_GD_PassThruIoctl(U32 channelID, U32 ioctlID,
 }
 extern "C" NOINLINE U32 __cdecl TTT_GD_PassThruGetLastError(char* errorDescription) {
     if (!EnsureGoDiag()) return J2534_ERR_DEVICE_NOT_CONNECTED;
+    char fallbackDescription[256] = {};
+    if (!errorDescription) errorDescription = fallbackDescription;
     volatile U32 rc = g_state.Api.GetLastError(errorDescription);
     __asm { nop }
     return rc;
